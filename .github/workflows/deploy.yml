@@ -20,9 +20,26 @@ jobs:
           workload_identity_provider: projects/714494020823/locations/global/workloadIdentityPools/github/providers/github-oidc
           service_account: gha-sentry-gambit@devinfra-remote-dev.iam.gserviceaccount.com
       - uses: google-github-actions/setup-gcloud@v3
+      - name: Restore Maia model
+        id: maia-cache
+        uses: actions/cache@v4
+        with:
+          path: models/maia3.onnx
+          key: maia3-405bf76c15727dad8728b352c06a8f3c1b80fb2760e8d666b32485c63d75b856
+      - name: Configure container registry
+        run: gcloud auth configure-docker us-west1-docker.pkg.dev --quiet
+      - name: Recover deployed Maia model
+        if: steps.maia-cache.outputs.cache-hit != 'true'
+        run: |
+          model_image="$(gcloud run services describe sentry-gambit --project devinfra-remote-dev --region us-west1 --format='value(spec.template.spec.containers[0].image)')"
+          container_id="$(docker create "$model_image")"
+          trap 'docker rm -f "$container_id"' EXIT
+          mkdir -p models
+          docker cp "$container_id:/app/models/maia3.onnx" models/maia3.onnx || docker cp "$container_id:/app/public/maia3/maia3.onnx" models/maia3.onnx
+      - name: Verify Maia model
+        run: printf '%s  %s\n' '405bf76c15727dad8728b352c06a8f3c1b80fb2760e8d666b32485c63d75b856' models/maia3.onnx | sha256sum --check
       - name: Build and push image
         run: |
-          gcloud auth configure-docker us-west1-docker.pkg.dev --quiet
           docker build -t us-west1-docker.pkg.dev/devinfra-remote-dev/cloud-run-source-deploy/sentry-gambit:${{ github.sha }} .
           docker push us-west1-docker.pkg.dev/devinfra-remote-dev/cloud-run-source-deploy/sentry-gambit:${{ github.sha }}
       - uses: google-github-actions/deploy-cloudrun@v3
