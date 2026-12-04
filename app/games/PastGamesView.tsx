@@ -8,6 +8,7 @@ import { ChessgroundBoard } from "../ChessgroundBoard";
 import { IconSeer } from "../IconSeer";
 import { TopBar } from "../TopBar";
 import { ChessComImport } from "./ChessComImport";
+import { ReplayMoveReview } from "./ReplayMoveReview";
 import { authToken } from "../auth";
 import { gradeLabel, useMoveAnalysis } from "../move-analysis";
 import {
@@ -687,6 +688,13 @@ export function PastGamesView() {
                     </div>
 
                     <div className="record-moves">
+                      <ReplayMoveReview
+                        ply={replayPly}
+                        move={selectedGame.history[replayPly - 1]}
+                        reviewed={analysis.moves[replayPly - 1]}
+                        playing={isPlaying}
+                        pending={analysis.status === "loading" || analysis.status === "analyzing"}
+                      />
                       <div
                         className="record-move-table"
                         role="table"

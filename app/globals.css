@@ -1015,3 +1015,15 @@ button.move-cell > span {
 @media (max-width: 600px) { .chesscom-import { padding: 18px; } .chesscom-import input { flex-basis: 100%; } .chesscom-import select, .chesscom-import button { flex: 1; } }
 
 .record-source-badge { flex-shrink: 0; padding: 3px 6px; border: 1px solid #b7cc9d; border-radius: 5px; background: #edf4e5; color: #466b2d; font-size: 8px; letter-spacing: .02em; text-transform: none; }
+
+.replay-move-review { margin-bottom: 16px; border: 2px solid var(--line); border-radius: 12px; padding: 14px; background: rgba(255,255,255,.35); }
+.replay-move-review > p { font-size: 13px; line-height: 1.5; }
+.replay-move-comparison { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 14px; }
+.replay-move-comparison > div { display: flex; align-items: baseline; gap: 8px; }
+.replay-move-comparison span { color: #718078; font-size: 11px; }
+.replay-move-comparison strong { color: var(--green); font: 700 16px/1.3 var(--font-geist-mono), monospace; }
+.replay-best-move strong { color: #3d7e42; }
+.replay-engine-lines { margin-top: 12px; }
+.replay-engine-lines summary { cursor: pointer; color: var(--green); font-size: 12px; font-weight: 600; }
+.replay-explanation-retry { border: 0; border-bottom: 1px solid var(--green); padding: 0; background: none; color: var(--green); font: inherit; cursor: pointer; }
+.ai-coach > .replay-move-review { margin-top: 14px; margin-bottom: 0; }

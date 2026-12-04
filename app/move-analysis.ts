@@ -2,6 +2,7 @@
 
 import { type Move, type PieceSymbol } from "chess.js";
 import { useEffect, useRef, useState } from "react";
+import { hasInvalidBookGrade } from "./analysis-quality.mjs";
 
 export type ReviewMove = Pick<Move, "from" | "to" | "san" | "color"> & {
   promotion?: PieceSymbol;
@@ -150,7 +151,7 @@ export function useMoveAnalysis(
 
       for (let index = startIndex; index < moves.length; index += 1) {
         const stored = moves[index].analysis;
-        if (stored && (mode !== "deep" || stored.mode === "deep")) {
+        if (stored && !hasInvalidBookGrade(stored) && (mode !== "deep" || stored.mode === "deep")) {
           results[index] = stored;
         } else {
           const response = await fetch("/api/move-analysis", {

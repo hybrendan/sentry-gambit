@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { Chess } from "chess.js";
+import { hasInvalidBookGrade } from "./app/analysis-quality.mjs";
 
 const API = "https://api.chess.com/pub/player/";
 let requestQueue = Promise.resolve();
@@ -110,7 +111,7 @@ export function createChessComImporter({ store, analyzeMove, onFinished = async 
           const fenBefore = board.fen();
           board.move(move);
           let analysis = move.analysis;
-          if (analysis?.mode !== "deep") {
+          if (analysis?.mode !== "deep" || hasInvalidBookGrade(analysis)) {
             ({ analysis } = await analyzeMove(fenBefore, board.fen(), move, previousLoss, "deep"));
             await store.saveMoveAnalysis(game.id, index + 1, analysis);
           }

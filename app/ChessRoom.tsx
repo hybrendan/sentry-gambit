@@ -48,6 +48,7 @@ import { BOTS, type BotKey } from "./bots";
 import { authToken, useAuth } from "./auth";
 import { TopBar } from "./TopBar";
 import { moveCountLabel } from "./games/game-replay";
+import { ReplayMoveReview } from "./games/ReplayMoveReview";
 
 // The captured trays reuse chessground's <piece> element and its piece SVGs.
 declare module "react" {
@@ -105,18 +106,6 @@ type ServerMessage =
   | { type: "welcome"; role: Role; playerId: string; state: GameState }
   | { type: "state"; state: GameState }
   | { type: "error"; message: string };
-
-type MoveExplanation =
-  | { phase: "loading" }
-  | {
-      phase: "done" | "error";
-      motif: string | null;
-      explanation: string | null;
-      playedLine: string[];
-      bestLine: string[];
-      requestId?: string;
-      message?: string;
-    };
 
 const START_FEN = new Chess().fen();
 const TIME_CONTROLS = [1, 3, 5, 10, 15] as const;
@@ -424,11 +413,6 @@ export function ChessRoom() {
   const [copied, setCopied] = useState(false);
   const [replayCopied, setReplayCopied] = useState(false);
   const [replayPly, setReplayPly] = useState<number | null>(null);
-  const [analysisPly, setAnalysisPly] = useState<number | null>(null);
-  const [moveExplanations, setMoveExplanations] = useState<
-    Record<number, MoveExplanation>
-  >({});
-  const explanationRequestsRef = useRef(new Set<number>());
   const latestStateRef = useRef<GameState | null>(null);
   const receivedStateRef = useRef<GameState | null>(null);
   const auth = useAuth();
@@ -477,10 +461,7 @@ export function ChessRoom() {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setSeer({ phase: "idle" });
     setReplayPly(null);
-    setAnalysisPly(null);
-    setMoveExplanations({});
     setReplayCopied(false);
-    explanationRequestsRef.current.clear();
   }, [currentGameId]);
 
   const requestSeerReview = useCallback(async () => {
@@ -824,87 +805,6 @@ export function ChessRoom() {
   }
 
   const viewHistory = useMemo(() => state?.history ?? [], [state?.history]);
-
-  async function requestMoveExplanation(index: number) {
-    const ply = index + 1;
-    setAnalysisPly(ply);
-    goToPly(ply);
-
-    const reviewed = analysis.moves[index];
-    if (
-      !state?.result ||
-      !reviewed?.evidence ||
-      (role !== "spectator" && state.history[index]?.color !== role) ||
-      !EXPLAINABLE_GRADES.has(reviewed.grade)
-    )
-      return;
-
-    const existing = moveExplanations[ply];
-    if (existing?.phase === "loading" || existing?.phase === "done") return;
-    if (explanationRequestsRef.current.has(ply)) return;
-    explanationRequestsRef.current.add(ply);
-    setMoveExplanations((current) => ({
-      ...current,
-      [ply]: { phase: "loading" },
-    }));
-    try {
-      const response = await fetch("/api/move-explanation", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ grade: reviewed.grade, ...reviewed.evidence }),
-      });
-      const data = (await response.json()) as {
-        motif?: string;
-        explanation?: string;
-        playedLine?: string[];
-        bestLine?: string[];
-        requestId?: string;
-        error?: string;
-      };
-      const playedLine = Array.isArray(data.playedLine) ? data.playedLine : [];
-      const bestLine = Array.isArray(data.bestLine) ? data.bestLine : [];
-      if (!response.ok || !data.explanation) {
-        setMoveExplanations((current) => ({
-          ...current,
-          [ply]: {
-            phase: "error",
-            motif: null,
-            explanation: null,
-            playedLine,
-            bestLine,
-            requestId: data.requestId,
-            message: data.error ?? "The AI explanation is unavailable.",
-          },
-        }));
-        return;
-      }
-      setMoveExplanations((current) => ({
-        ...current,
-        [ply]: {
-          phase: "done",
-          motif: data.motif ?? "unclear",
-          explanation: data.explanation ?? null,
-          playedLine,
-          bestLine,
-          requestId: data.requestId,
-        },
-      }));
-    } catch {
-      setMoveExplanations((current) => ({
-        ...current,
-        [ply]: {
-          phase: "error",
-          motif: null,
-          explanation: null,
-          playedLine: [],
-          bestLine: [],
-          message: "The AI explanation could not be reached.",
-        },
-      }));
-    } finally {
-      explanationRequestsRef.current.delete(ply);
-    }
-  }
 
   const lastPly = viewHistory.length;
   const viewedPly = replayPly ?? lastPly;
@@ -1347,13 +1247,6 @@ export function ChessRoom() {
     (Boolean(state?.result) ||
       !state?.bot ||
       (index % 2 === 0 ? "w" : "b") === role);
-  const selectedReview =
-    analysisPly && gradeVisible(analysisPly - 1)
-      ? analysis.moves[analysisPly - 1]
-      : null;
-  const selectedExplanation = analysisPly
-    ? moveExplanations[analysisPly]
-    : null;
   const explainableMoves = analysis.moves.flatMap((reviewed, index) =>
     reviewed?.evidence &&
     EXPLAINABLE_GRADES.has(reviewed.grade) &&
@@ -1376,7 +1269,7 @@ export function ChessRoom() {
       <button
         className={`move-cell ${viewedPly === move.index + 1 ? "is-current" : ""}`}
         title={title}
-        onClick={() => void requestMoveExplanation(move.index)}
+        onClick={() => goToPly(move.index + 1)}
         aria-label={`Show position after ${move.san}`}
       >
         <span>{move.san}</span>
@@ -2040,116 +1933,18 @@ export function ChessRoom() {
             <div className="ai-coach-head">
               <span id="ai-coach-title">COACH</span>
             </div>
-            {analysis.status === "loading" ||
-              analysis.status === "analyzing" ||
-              analysis.status === "idle" ? (
-              <p>
-                Stockfish is reviewing the game. Explainable moves will appear
-                here when it finishes.
-              </p>
-            ) : analysis.status === "error" ? (
-              <p>
-                Stockfish could not finish the local review, so the AI coach
-                does not have reliable evidence yet.
-              </p>
-            ) : explainableMoves.length ? (
-              <>
-                <p>
-                  Choose one of your flagged moves to ask the AI coach exactly
-                  what went wrong.
-                </p>
-                <div className="ai-coach-moves">
-                  {explainableMoves.map(({ index, reviewed, move }) => (
-                    <button
-                      key={index}
-                      onClick={() => void requestMoveExplanation(index)}
-                    >
-                      <strong>
-                        {Math.floor(index / 2) + 1}
-                        {index % 2 ? "…" : "."} {move?.san}
-                      </strong>
-                      <span
-                        className={`move-grade move-grade--${reviewed.grade}`}
-                      >
-                        {gradeLabel(reviewed.grade)}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              </>
-            ) : (
-              <p>
-                Stockfish did not flag any of your moves for an AI explanation
-                in this game.
-              </p>
-            )}
-            {analysisPly &&
-              selectedReview?.evidence &&
-              EXPLAINABLE_GRADES.has(selectedReview.grade) && (
-                <div className="move-explanation" aria-live="polite">
-                  <div className="move-explanation-head">
-                    <span
-                      className={`move-grade move-grade--${selectedReview.grade}`}
-                    >
-                      {gradeLabel(selectedReview.grade)}
-                    </span>
-                    <strong>
-                      {Math.ceil(analysisPly / 2)}
-                      {analysisPly % 2 ? "." : "…"}{" "}
-                      {viewHistory[analysisPly - 1]?.san}
-                    </strong>
-                    {selectedReview.expectedPointsLoss !== null && (
-                      <small>
-                        {(selectedReview.expectedPointsLoss * 100).toFixed(1)}{" "}
-                        expected points lost
-                      </small>
-                    )}
-                  </div>
-                  {selectedExplanation?.phase === "loading" ||
-                  !selectedExplanation ? (
-                    <p className="move-explanation-loading">
-                      Asking the coach to explain Stockfish&apos;s line…
-                    </p>
-                  ) : (
-                    <>
-                      {selectedExplanation.phase === "done" && (
-                        <p className="move-explanation-copy">
-                          {selectedExplanation.explanation}
-                        </p>
-                      )}
-                      {selectedExplanation.phase === "error" && (
-                        <p className="move-explanation-error">
-                          {selectedExplanation.message}
-                          <button
-                            onClick={() =>
-                              void requestMoveExplanation(analysisPly - 1)
-                            }
-                          >
-                            Retry
-                          </button>
-                        </p>
-                      )}
-                      {selectedExplanation.requestId && (
-                        <p className="move-explanation-request">
-                          Agent run #{selectedExplanation.requestId}
-                        </p>
-                      )}
-                      {selectedExplanation.playedLine.length > 0 && (
-                        <div className="engine-line">
-                          <span>ENGINE CONTINUATION</span>
-                          <code>{selectedExplanation.playedLine.join(" ")}</code>
-                        </div>
-                      )}
-                      {selectedExplanation.bestLine.length > 0 && (
-                        <div className="engine-line engine-line--best">
-                          <span>BETTER LINE</span>
-                          <code>{selectedExplanation.bestLine.join(" ")}</code>
-                        </div>
-                      )}
-                    </>
-                  )}
-                </div>
-              )}
+            {explainableMoves.length > 0 && <div className="ai-coach-moves">
+              {explainableMoves.map(({ index, reviewed, move }) => <button key={index} onClick={() => goToPly(index + 1)}>
+                <strong>{Math.floor(index / 2) + 1}{index % 2 ? "…" : "."} {move?.san}</strong>
+                <span className={`move-grade move-grade--${reviewed.grade}`}>{gradeLabel(reviewed.grade)}</span>
+              </button>)}
+            </div>}
+            <ReplayMoveReview
+              ply={viewedPly}
+              move={viewHistory[viewedPly - 1]}
+              reviewed={analysis.moves[viewedPly - 1]}
+              pending={analysis.status === "loading" || analysis.status === "analyzing"}
+            />
           </section>
           )}
 
