@@ -807,7 +807,7 @@ button.move-cell > span {
 .game-record-list > button:hover { transform: translateY(-1px); box-shadow: 0 4px 0 0 var(--btn-line); }
 .game-record-list > button.is-active { border-color: var(--green); background: #fffdf8; box-shadow: 0 3px 0 0 var(--green); }
 .game-record-list > button.is-active:hover { box-shadow: 0 4px 0 0 var(--green); }
-.record-date { color: #85918b; font: 600 9.5px/1 var(--font-geist-mono), monospace; letter-spacing: .07em; text-transform: uppercase; }
+.record-date { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: #85918b; font: 600 9.5px/1 var(--font-geist-mono), monospace; letter-spacing: .07em; text-transform: uppercase; }
 .game-record-list strong { color: var(--green); font-size: 15px; line-height: 1.35; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .game-record-list strong i, .record-heading h2 i { color: #9aa49f; font-size: .7em; font-weight: 400; }
 .record-result { color: #52665e; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -1013,3 +1013,5 @@ button.move-cell > span {
 .chesscom-import progress { display: block; width: min(100%, 480px); height: 10px; margin: 12px 0; accent-color: var(--green); }
 .chesscom-import p.chesscom-import-error { color: #a13931; }
 @media (max-width: 600px) { .chesscom-import { padding: 18px; } .chesscom-import input { flex-basis: 100%; } .chesscom-import select, .chesscom-import button { flex: 1; } }
+
+.record-source-badge { flex-shrink: 0; padding: 3px 6px; border: 1px solid #b7cc9d; border-radius: 5px; background: #edf4e5; color: #466b2d; font-size: 8px; letter-spacing: .02em; text-transform: none; }

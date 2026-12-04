@@ -375,6 +375,7 @@ export function PastGamesView() {
                       )}
                       <span className="record-date">
                         {formatDate(game.finishedAt)}
+                        {game.sourceUrl && <span className="record-source-badge">Chess.com</span>}
                       </span>
                       <strong>
                         {playerName(game, "w")} <i>vs</i>{" "}
