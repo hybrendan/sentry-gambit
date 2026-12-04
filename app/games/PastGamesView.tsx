@@ -579,9 +579,9 @@ export function PastGamesView() {
                         : `POSITION ${replayPly} OF ${lastPly}`}
                       {analysis.status === "loading" ||
                       analysis.status === "analyzing"
-                        ? ` · DEEP GRADING ${analysis.completed}/${lastPly}`
+                        ? ` · GRADING ${analysis.completed}/${lastPly}`
                         : analysis.status === "complete"
-                          ? " · DEEPLY GRADED"
+                          ? " · GRADED"
                           : analysis.status === "error"
                             ? " · GRADES UNAVAILABLE"
                             : ""}

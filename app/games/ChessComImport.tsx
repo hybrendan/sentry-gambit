@@ -118,7 +118,6 @@ export function ChessComImport({ onImported }: { onImported: () => Promise<void>
       <div className="chesscom-import-intro">
         <span className="panel-kicker">BRING YOUR GAMES</span>
         <h2 id="chesscom-import-title">Daily Chess.com sync</h2>
-        <p>Save your username to import the last 24 hours of standard games every day at midnight UTC. Every imported game gets a deep Stockfish review. No Chess.com login needed.</p>
       </div>
       <form onSubmit={(event) => void submit(event)}>
         <label htmlFor="chesscom-username">Chess.com username</label>
@@ -128,15 +127,14 @@ export function ChessComImport({ onImported }: { onImported: () => Promise<void>
         </div>
       </form>
       <div className="chesscom-import-status" role="status">
-        {sync && <p>Daily sync is on for <strong>{sync.username}</strong>. Next import: {new Date(sync.nextRunAt).toLocaleString()} (your local time). The first sync starts immediately.</p>}
-        {!job && sync?.lastResult && <p>{sync.lastResult.phase === "error" ? sync.lastResult.error : `Last sync: ${sync.lastResult.imported} imported, ${sync.lastResult.completedGames} deeply graded.`}</p>}
+        {sync && <p><strong>{sync.username}</strong> · Next sync: {new Date(sync.nextRunAt).toLocaleString()}</p>}
+        {!job && sync?.lastResult && <p>{sync.lastResult.phase === "error" ? sync.lastResult.error : `Last sync: ${sync.lastResult.imported} imported, ${sync.lastResult.completedGames} graded.`}</p>}
         {job?.phase === "importing" && <p>Fetching {job.username}’s completed games from the last 24 hours…</p>}
         {job?.phase === "grading" && <>
-          <p>{job.imported} imported · {job.existing} already saved. Deep grading {job.completedMoves}/{job.totalMoves} moves ({job.completedGames}/{job.gameIds.length} games).</p>
-          <progress value={job.completedMoves} max={job.totalMoves || 1} aria-label="Deep grading progress" />
-          <p>You can open games below while grading continues. Deep reviews can take several minutes per game.</p>
+          <p>{job.imported} imported · {job.existing} already saved. Grading {job.completedMoves}/{job.totalMoves} moves ({job.completedGames}/{job.gameIds.length} games).</p>
+          <progress value={job.completedMoves} max={job.totalMoves || 1} aria-label="Grading progress" />
         </>}
-        {job?.phase === "complete" && <p>{job.imported} {job.imported === 1 ? "game" : "games"} imported · {job.existing} already saved · {job.completedGames} deeply graded. Your next daily sync will check the preceding 24 hours for new games.</p>}
+        {job?.phase === "complete" && <p>{job.imported} {job.imported === 1 ? "game" : "games"} imported · {job.existing} already saved · {job.completedGames} graded.</p>}
         {job && job.phase !== "importing" && job.skipped > 0 && <p>{job.skipped} unsupported or incomplete {job.skipped === 1 ? "game was" : "games were"} skipped.</p>}
         {job?.phase === "error" && <p className="chesscom-import-error">{job.error}</p>}
         {error && <p className="chesscom-import-error">{error}</p>}
