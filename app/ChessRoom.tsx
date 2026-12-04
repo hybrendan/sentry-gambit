@@ -600,6 +600,7 @@ export function ChessRoom() {
     currentGameId ?? room,
     state?.history ?? [],
     Boolean(state?.history.length),
+    state?.result ? "deep" : "live",
   );
 
   const flagClock = useCallback(() => send({ type: "flag" }), [send]);

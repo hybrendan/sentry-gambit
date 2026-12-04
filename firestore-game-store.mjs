@@ -6,18 +6,20 @@ export function openFirestoreGameStore() {
   const users = firestore.collection("users");
   const usernames = firestore.collection("usernames");
   const sessions = firestore.collection("sessions");
+  const chessComSyncs = firestore.collection("chesscomSyncs");
   const writeQueues = new Map();
 
   // Writes for one game run in order; failures are logged, never thrown at callers.
-  function enqueue(gameId, task) {
-    const tail = (writeQueues.get(gameId) ?? Promise.resolve()).then(task).catch((error) => {
+  function enqueue(gameId, task, propagate = false) {
+    const operation = (writeQueues.get(gameId) ?? Promise.resolve()).then(task);
+    const tail = operation.catch((error) => {
       console.error(`Firestore write failed for game ${gameId}:`, error);
     });
     writeQueues.set(gameId, tail);
     tail.finally(() => {
       if (writeQueues.get(gameId) === tail) writeQueues.delete(gameId);
     });
-    return tail;
+    return propagate ? operation : tail;
   }
 
   function mapMove(move) {
@@ -61,6 +63,7 @@ export function openFirestoreGameStore() {
       clock: { w: data.whiteTimeMs, b: data.blackTimeMs },
       plyCount: data.plyCount ?? 0,
       shareable: data.shareable === true,
+      ...(data.sourceUrl ? { sourceUrl: data.sourceUrl } : {}),
       playerColor: playerKey
         ? (data.playerColors?.[playerKey] ?? null)
         : userId
@@ -74,6 +77,53 @@ export function openFirestoreGameStore() {
   }
 
   return {
+    async getChessComSync(owner) {
+      const doc = await chessComSyncs.doc(owner).get();
+      return doc.exists ? doc.data() : null;
+    },
+    saveChessComSync(sync) {
+      return chessComSyncs.doc(sync.owner).set({ ...sync, lastResult: null });
+    },
+    async listDueChessComSyncs(now) {
+      const snapshot = await chessComSyncs.where("nextRunAt", "<=", now).orderBy("nextRunAt").limit(10).get();
+      return snapshot.docs.map((doc) => doc.data());
+    },
+    claimChessComSync(owner, now, nextRunAt) {
+      const ref = chessComSyncs.doc(owner);
+      return firestore.runTransaction(async (transaction) => {
+        const doc = await transaction.get(ref);
+        if (!doc.exists || doc.data().nextRunAt > now) return false;
+        transaction.update(ref, { nextRunAt, lastRunAt: now, lastResult: null });
+        return true;
+      });
+    },
+    completeChessComSync(owner, result) {
+      return chessComSyncs.doc(owner).update({ lastResult: result });
+    },
+    async importGame(game, playerKey, userId) {
+      const ref = games.doc(game.id);
+      if ((await ref.get()).exists) return false;
+      for (let offset = 0; offset < game.history.length; offset += 400) {
+        const batch = firestore.batch();
+        game.history.slice(offset, offset + 400).forEach((move, index) => {
+          const ply = offset + index + 1;
+          batch.set(ref.collection("moves").doc(String(ply)), { ...move, ply });
+        });
+        await batch.commit();
+      }
+      await ref.create({
+        room: game.room, sourceUrl: game.sourceUrl, status: "completed",
+        whiteName: game.players.w, blackName: game.players.b, result: game.result,
+        startedAt: game.startedAt, finishedAt: game.finishedAt, updatedAt: Date.now(),
+        finalFen: game.finalFen, whiteTimeMs: game.clock.w, blackTimeMs: game.clock.b,
+        initialTimeMs: game.initialTimeMs, gameMode: "imported", shareable: true,
+        plyCount: game.history.length, playerKeys: playerKey ? [playerKey] : [],
+        playerColors: playerKey ? { [playerKey]: game.playerColor } : {},
+        whiteUserId: game.playerColor === "w" ? userId : null,
+        blackUserId: game.playerColor === "b" ? userId : null,
+      });
+      return true;
+    },
     createGame(game) {
       const now = Date.now();
       enqueue(game.id, async () => {
@@ -190,8 +240,9 @@ export function openFirestoreGameStore() {
       };
     },
     saveMoveAnalysis(gameId, ply, analysis) {
-      enqueue(gameId, () =>
+      return enqueue(gameId, () =>
         games.doc(gameId).collection("moves").doc(String(ply)).update({ analysis }),
+        true,
       );
     },
     finishGame(gameId, result, fen, clock) {

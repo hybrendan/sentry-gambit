@@ -1,6 +1,5 @@
 /** Node server: Next.js frontend plus an in-memory WebSocket chess table service. */
 import { createServer } from "node:http";
-import { spawn } from "node:child_process";
 import {
   createHash,
   randomBytes,
@@ -9,7 +8,6 @@ import {
   scryptSync,
   timingSafeEqual,
 } from "node:crypto";
-import { createRequire } from "node:module";
 import * as Sentry from "@sentry/node";
 import next from "next";
 import { WebSocketServer } from "ws";
@@ -17,14 +15,16 @@ import { Chess } from "chess.js";
 import { openGameStore } from "./game-store.mjs";
 import { openFirestoreGameStore } from "./firestore-game-store.mjs";
 import { loadMaia, pickMaiaMove } from "./maia.mjs";
+import { ServerStockfish } from "./stockfish.mjs";
+import { createChessComImporter } from "./chesscom-import.mjs";
 import {
   classifyOpening,
   findOpeningMention,
   isOpeningPosition,
 } from "./app/opening-book.mjs";
 
-const require = createRequire(import.meta.url);
-const STOCKFISH_SCRIPT = require.resolve("stockfish/bin/stockfish-18-lite-single.js");
+const stockfish = new ServerStockfish();
+const reviewStockfish = new ServerStockfish({ depth: 20, timeMs: 3_000, hashMb: 128 });
 
 const dev = process.env.NODE_ENV !== "production";
 if (dev) {
@@ -419,7 +419,9 @@ function replacePlayerConnection(table, playerKey) {
       table.seats[client.role] = null;
     try {
       client.socket.close(4001, "Replaced by a newer connection");
-    } catch {}
+    } catch {
+      continue;
+    }
   }
 }
 
@@ -662,7 +664,8 @@ function recordMoveGrade(table, ply, analysis) {
     "chess.position.fen_after": acceptedMove.after,
     "chess.move.grade": analysis.grade,
     "chess.analysis.engine": "stockfish-18-lite-single",
-    "chess.analysis.search_depth": 12,
+    "chess.analysis.search_depth": analysis.depth ?? 12,
+    "chess.analysis.mode": analysis.mode ?? "live",
     ...openingAttributes(tableOpening(table)),
   };
   if (loss !== null) attributes["chess.move.expected_points_loss"] = loss;
@@ -1393,163 +1396,6 @@ function describeEngineLine(fen, moves) {
   });
 }
 
-function expectedPointsFromStockfish(tokens) {
-  const scoreIndex = tokens.indexOf("score");
-  if (scoreIndex < 0) return null;
-  const score = Number(tokens[scoreIndex + 2]);
-  if (tokens[scoreIndex + 1] === "mate") return score > 0 ? 1 : 0;
-  if (tokens[scoreIndex + 1] === "cp") return 1 / (1 + Math.exp(-score / 272));
-  return null;
-}
-
-function parseStockfishLine(message) {
-  if (!message.startsWith("info ") || !message.includes(" score ") || !message.includes(" pv "))
-    return null;
-  const tokens = message.trim().split(/\s+/);
-  if (tokens.includes("lowerbound") || tokens.includes("upperbound")) return null;
-  const pvIndex = tokens.indexOf("pv");
-  const expectedPoints = expectedPointsFromStockfish(tokens);
-  const pv = tokens.slice(pvIndex + 1);
-  if (expectedPoints === null || !pv.length) return null;
-  const multipvIndex = tokens.indexOf("multipv");
-  return {
-    multipv: multipvIndex >= 0 ? Number(tokens[multipvIndex + 1]) : 1,
-    line: { move: pv[0], expectedPoints, pv },
-  };
-}
-
-class ServerStockfish {
-  constructor() {
-    this.child = null;
-    this.ready = null;
-    this.listeners = new Set();
-    this.queue = Promise.resolve();
-    this.output = "";
-  }
-
-  emit(line) {
-    for (const listener of this.listeners) listener(line);
-  }
-
-  reset() {
-    const child = this.child;
-    this.child = null;
-    this.ready = null;
-    if (child && !child.killed) child.kill();
-  }
-
-  start() {
-    if (this.child) return;
-    const child = spawn(process.execPath, [STOCKFISH_SCRIPT], {
-      stdio: ["pipe", "pipe", "pipe"],
-    });
-    this.child = child;
-    child.stdout.setEncoding("utf8");
-    child.stdout.on("data", (chunk) => {
-      this.output += chunk;
-      const lines = this.output.split(/\r?\n/);
-      this.output = lines.pop() ?? "";
-      for (const line of lines) this.emit(line);
-    });
-    child.stderr.on("data", (chunk) => console.warn(`Stockfish: ${chunk}`));
-    child.on("exit", () => {
-      if (this.child === child) {
-        this.child = null;
-        this.ready = null;
-      }
-    });
-    this.ready = (async () => {
-      await this.waitFor("uci", (line) => line === "uciok");
-      this.send("setoption name Hash value 32");
-      await this.waitFor("isready", (line) => line === "readyok");
-    })();
-  }
-
-  send(command) {
-    if (!this.child || !this.child.stdin.writable) throw new Error("Stockfish is unavailable.");
-    this.child.stdin.write(`${command}\n`);
-  }
-
-  waitFor(command, predicate) {
-    return new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => {
-        this.listeners.delete(listener);
-        reject(new Error("Stockfish timed out."));
-      }, 20_000);
-      const listener = (line) => {
-        if (!predicate(line)) return;
-        clearTimeout(timeout);
-        this.listeners.delete(listener);
-        resolve(line);
-      };
-      this.listeners.add(listener);
-      try {
-        this.send(command);
-      } catch (error) {
-        clearTimeout(timeout);
-        this.listeners.delete(listener);
-        reject(error);
-      }
-    });
-  }
-
-  async searchNow(fen, multipv, searchMove) {
-    this.start();
-    try {
-      await this.ready;
-      this.send(`setoption name MultiPV value ${multipv}`);
-      await this.waitFor("isready", (line) => line === "readyok");
-      this.send(`position fen ${fen}`);
-      return await new Promise((resolve, reject) => {
-        const lines = new Map();
-        const timeout = setTimeout(() => {
-          this.listeners.delete(listener);
-          this.send("stop");
-          reject(new Error("Stockfish timed out."));
-        }, 20_000);
-        const listener = (line) => {
-          const parsed = parseStockfishLine(line);
-          if (parsed) lines.set(parsed.multipv, parsed.line);
-          if (!line.startsWith("bestmove ")) return;
-          clearTimeout(timeout);
-          this.listeners.delete(listener);
-          const result = [...lines.entries()]
-            .sort(([a], [b]) => a - b)
-            .map(([, value]) => value);
-          if (result.length) resolve(result);
-          else reject(new Error("Stockfish returned no evaluation."));
-        };
-        this.listeners.add(listener);
-        const restriction = searchMove ? ` searchmoves ${searchMove}` : "";
-        this.send(`go depth 12${restriction}`);
-      });
-    } catch (error) {
-      this.reset();
-      throw error;
-    }
-  }
-
-  search(fen, multipv, searchMove) {
-    const run = this.queue.then(() => this.searchNow(fen, multipv, searchMove));
-    this.queue = run.catch(() => {});
-    return run;
-  }
-
-  async reviewMove(fen, playedMove) {
-    const top = await this.search(fen, 2);
-    const played =
-      top.find((line) => line.move === playedMove) ??
-      (await this.search(fen, 1, playedMove))[0];
-    return {
-      best: top[0],
-      second: top[1] ?? null,
-      played,
-      loss: Math.max(0, top[0].expectedPoints - played.expectedPoints),
-    };
-  }
-}
-
-const stockfish = new ServerStockfish();
 const PIECE_VALUE = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
 
 function materialBalance(board, color) {
@@ -1712,7 +1558,7 @@ function consumeAnalysisRateLimit(req) {
 }
 
 function parseAnalysisHistory(value) {
-  if (!Array.isArray(value) || !value.length || value.length > 300) {
+  if (!Array.isArray(value) || !value.length || value.length > 1_000) {
     throw new RequestError(400, "Analysis contains an invalid move list.");
   }
   const board = new Chess();
@@ -1775,6 +1621,121 @@ function persistMoveAnalysis(gameId, ply, analysis) {
     .catch((error) => console.error(`Saving analysis for game ${gameId} failed:`, error));
 }
 
+async function analyzeServerMove(fenBefore, fenAfter, move, previousLoss, mode) {
+  const uci = `${move.from}${move.to}${move.promotion ?? ""}`;
+  const cacheKey = createHash("sha256")
+    .update(JSON.stringify({ fenBefore, uci, previousLoss, mode }))
+    .digest("hex");
+  const cached = analysisCache.get(cacheKey);
+  if (cached) return { analysis: cached, review: null, cached: true };
+  let job = analysisJobs.get(cacheKey);
+  if (!job) {
+    job = (async () => {
+      const engine = mode === "deep" ? reviewStockfish : stockfish;
+      const review = await engine.reviewMove(fenBefore, uci);
+      const analysis = classifyServerMove(review, fenBefore, move,
+        previousLoss === null ? null : { loss: previousLoss });
+      analysis.mode = mode;
+      analysis.depth = Math.min(review.best.depth, review.played.depth);
+      if (isOpeningPosition(fenAfter)) {
+        analysis.grade = "book";
+        analysis.expectedPointsLoss = null;
+      }
+      cacheAnalysis(cacheKey, analysis);
+      return { analysis, review, cached: false };
+    })();
+    analysisJobs.set(cacheKey, job);
+    void job.then(() => analysisJobs.delete(cacheKey), () => analysisJobs.delete(cacheKey));
+  }
+  return job;
+}
+
+const chessComImporter = createChessComImporter({
+  store: gameStore, analyzeMove: analyzeServerMove,
+  onFinished: (owner, job) => gameStore.completeChessComSync(owner, {
+    phase: job.phase, imported: job.imported, existing: job.existing, skipped: job.skipped,
+    completedGames: job.completedGames, finishedAt: job.finishedAt, error: job.error ?? null,
+  }),
+});
+
+function nextDailySync(now) {
+  const next = new Date(now);
+  next.setUTCHours(24, 0, 0, 0);
+  return next.getTime();
+}
+
+let dailySyncRunning = false;
+async function runDailyChessComSyncs() {
+  if (dailySyncRunning) return;
+  dailySyncRunning = true;
+  try {
+    const now = Date.now();
+    for (const sync of await gameStore.listDueChessComSyncs(now)) {
+      const active = chessComImporter.get(sync.owner);
+      if (active && ["importing", "grading"].includes(active.phase)) continue;
+      if (!await gameStore.claimChessComSync(sync.owner, now, nextDailySync(now))) continue;
+      try {
+        chessComImporter.start({ ...sync, since: now - 86_400_000 });
+      } catch (error) {
+        console.error("Scheduled Chess.com sync could not start:", error);
+        await gameStore.saveChessComSync({ ...sync, nextRunAt: now + 60_000 });
+      }
+    }
+  } catch (error) {
+    console.error("Daily Chess.com scheduler failed:", error);
+  } finally {
+    dailySyncRunning = false;
+  }
+}
+const importRateLimits = new Map();
+
+async function handleChessComImport(req, res, url) {
+  if (!["POST", "GET"].includes(req.method)) {
+    sendJson(res, 405, { error: "Method not allowed." });
+    return;
+  }
+  try {
+    const body = req.method === "POST" ? await readJsonBody(req) : {};
+    const token = bearerToken(req, url);
+    const user = token ? await gameStore.getSessionUser(token) : null;
+    if (token && !user) throw new RequestError(401, "Please sign in again before importing.");
+    const rawKey = body.playerKey ?? url.searchParams.get("playerKey") ?? "";
+    const playerKey = typeof rawKey === "string" && /^[a-zA-Z0-9-]{8,64}$/.test(rawKey) ? rawKey : null;
+    if (!user && !playerKey) throw new RequestError(400, "A player identity is required.");
+    const owner = user ? `user:${user.id}` : `player:${playerKey}`;
+    if (req.method === "GET") {
+      const job = chessComImporter.get(owner, url.searchParams.get("jobId"));
+      const sync = await gameStore.getChessComSync(owner);
+      sendJson(res, 200, { job, sync: sync ? { username: sync.username, nextRunAt: sync.nextRunAt, lastRunAt: sync.lastRunAt, lastResult: sync.lastResult } : null });
+      return;
+    }
+    const address = clientAddress(req);
+    const now = Date.now();
+    for (const [key, limit] of importRateLimits) {
+      if (now - limit.startedAt >= 600_000) importRateLimits.delete(key);
+    }
+    const limit = importRateLimits.get(address) ?? { startedAt: now, count: 0 };
+    if (limit.count >= 10) throw new RequestError(429, "Too many imports. Please try again in a few minutes.");
+    limit.count += 1;
+    importRateLimits.set(address, limit);
+    const username = typeof body.username === "string" ? body.username.trim().toLowerCase() : "";
+    if (!/^[a-z0-9_-]{2,25}$/.test(username)) throw new RequestError(400, "Enter a valid Chess.com username (2–25 letters, numbers, underscores or hyphens).");
+    const active = chessComImporter.get(owner);
+    if (active && ["importing", "grading"].includes(active.phase)) {
+      if (active.username !== username) throw new RequestError(409, "Wait for the current sync to finish before changing usernames.");
+      sendJson(res, 202, { job: active, sync: await gameStore.getChessComSync(owner) });
+      return;
+    }
+    const sync = { owner, username, playerKey: user ? null : playerKey, userId: user?.id ?? null,
+      nextRunAt: nextDailySync(now), lastRunAt: now };
+    await gameStore.saveChessComSync(sync);
+    const job = chessComImporter.start({ ...sync, since: now - 86_400_000 });
+    sendJson(res, 202, { job, sync: { username, nextRunAt: sync.nextRunAt, lastRunAt: now, lastResult: null } });
+  } catch (error) {
+    sendJson(res, error.status ?? 500, { error: error.status ? error.message : "Chess.com import is unavailable right now." });
+  }
+}
+
 async function handleMoveAnalysisRequest(req, res) {
   if (req.method !== "POST") {
     sendJson(res, 405, { error: "Method not allowed." });
@@ -1786,7 +1747,7 @@ async function handleMoveAnalysisRequest(req, res) {
   let ply;
   let gameId;
   try {
-    body = await readJsonBody(req, 32_768);
+    body = await readJsonBody(req, 131_072);
     gameId = typeof body.gameId === "string" ? body.gameId : "";
     ply = Number(body.ply);
     if (!gameId || gameId.length > 100 || !Number.isInteger(ply) || ply < 1) {
@@ -1804,11 +1765,12 @@ async function handleMoveAnalysisRequest(req, res) {
   }
 
   const table = liveTableForGame(gameId);
+  const mode = body.mode === "deep" && (!table || table.result) ? "deep" : "live";
   if (table && !matchesTableHistory(table, replay.history, ply)) {
     sendJson(res, 409, { error: "The game changed before analysis could begin." });
     return;
   }
-  if (table?.moveAnalyses.has(ply)) {
+  if (table?.moveAnalyses.has(ply) && (mode !== "deep" || table.moveAnalyses.get(ply).mode === "deep")) {
     sendJson(res, 200, { analysis: table.moveAnalyses.get(ply), cached: true });
     return;
   }
@@ -1816,49 +1778,26 @@ async function handleMoveAnalysisRequest(req, res) {
   const move = replay.history[ply - 1];
   const fenBefore = replay.fensBefore[ply - 1];
   const uci = `${move.from}${move.to}${move.promotion ?? ""}`;
-  let storedMove = table ? null : await gameStore.getMoveAnalysis(gameId, ply).catch(() => null);
+  let storedMove = table ? null : await Promise.resolve().then(() => gameStore.getMoveAnalysis(gameId, ply)).catch(() => null);
   if (storedMove && `${storedMove.from}${storedMove.to}${storedMove.promotion ?? ""}` !== uci) {
     storedMove = null;
   }
-  if (storedMove?.analysis) {
+  if (storedMove?.analysis && (mode !== "deep" || storedMove.analysis.mode === "deep")) {
     sendJson(res, 200, { analysis: storedMove.analysis, cached: true });
     return;
   }
-  const previousLoss = table?.moveReviewLosses.get(ply - 1) ?? null;
-  const cacheKey = createHash("sha256")
-    .update(JSON.stringify({ fenBefore, uci, previousLoss }))
-    .digest("hex");
-  const cached = analysisCache.get(cacheKey);
-  let job = cached ? Promise.resolve({ analysis: cached, review: null }) : analysisJobs.get(cacheKey);
-  if (!job) {
-    if (!consumeAnalysisRateLimit(req)) {
-      sendJson(res, 429, { error: "Too many analysis requests. Try again shortly." });
-      return;
-    }
-    job = (async () => {
-      const review = await stockfish.reviewMove(fenBefore, uci);
-      const analysis = classifyServerMove(
-        review,
-        fenBefore,
-        move,
-        previousLoss === null ? null : { loss: previousLoss },
-      );
-      if (isOpeningPosition(replay.fensAfter[ply - 1])) {
-        analysis.grade = "book";
-        analysis.expectedPointsLoss = null;
-      }
-      return {
-        analysis,
-        review,
-      };
-    })();
-    analysisJobs.set(cacheKey, job);
-    void job.finally(() => analysisJobs.delete(cacheKey));
+  const previousMove = mode === "deep" && ply > 1
+    ? await Promise.resolve().then(() => gameStore.getMoveAnalysis(gameId, ply - 1)).catch(() => null) : null;
+  const previousLoss = mode === "deep"
+    ? previousMove?.analysis?.expectedPointsLoss ?? null
+    : table?.moveReviewLosses.get(ply - 1) ?? null;
+  if (!consumeAnalysisRateLimit(req)) {
+    sendJson(res, 429, { error: "Too many analysis requests. Try again shortly." });
+    return;
   }
-
   try {
-    const { analysis, review } = await job;
-    if (!cached) cacheAnalysis(cacheKey, analysis);
+    const { analysis, review, cached } = await analyzeServerMove(
+      fenBefore, replay.fensAfter[ply - 1], move, previousLoss, mode);
     if (table && matchesTableHistory(table, replay.history, ply)) {
       table.moveAnalyses.set(ply, analysis);
       if (review) table.moveReviewLosses.set(ply, review.loss);
@@ -1869,7 +1808,7 @@ async function handleMoveAnalysisRequest(req, res) {
     if ((table && matchesTableHistory(table, replay.history, ply)) || storedMove) {
       persistMoveAnalysis(gameId, ply, analysis);
     }
-    sendJson(res, 200, { analysis, cached: Boolean(cached) });
+    sendJson(res, 200, { analysis, cached });
   } catch (error) {
     console.error("Stockfish move analysis failed:", error);
     sendJson(res, 503, { error: "Move analysis is temporarily unavailable." });
@@ -3213,6 +3152,10 @@ async function handleReviewRequest(req, res, url) {
 const server = createServer((req, res) => {
   res.setHeader("Document-Policy", "js-profiling");
   const url = new URL(req.url, "http://localhost");
+  if (url.pathname === "/api/import/chesscom") {
+    void handleChessComImport(req, res, url);
+    return;
+  }
   if (handleGamesRequest(req, res, url)) return;
   if (url.pathname.startsWith("/api/auth/")) {
     void handleAuthRequest(req, res, url);
@@ -3285,6 +3228,9 @@ server.on("upgrade", (req, socket, head) => {
     socket.destroy();
   }
 });
+
+setInterval(() => void runDailyChessComSyncs(), 60_000).unref();
+void runDailyChessComSyncs();
 
 loadMaia().catch((error) => console.error("Maia failed to load:", error));
 server.listen(port, "0.0.0.0", () => {

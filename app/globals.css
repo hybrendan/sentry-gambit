@@ -997,3 +997,19 @@ button.move-cell > span {
 
 .puzzle-theme { margin: 4px 0 0; color: #7a8680; font-size: 12px; }
 .puzzle-list button em { font-style: normal; color: #7a8680; font-size: 11px; }
+
+.chesscom-import { margin-bottom: 28px; padding: 24px; border: 2px solid var(--line); border-radius: 16px; background: rgba(255,255,255,.35); }
+.chesscom-import h2 { margin: 8px 0; color: var(--green); font-size: 20px; }
+.chesscom-import p { color: #718078; font-size: 13px; line-height: 1.6; margin: 6px 0; }
+.chesscom-import form { margin-top: 18px; }
+.chesscom-import label { display: block; margin-bottom: 8px; color: var(--green); font-size: 12px; font-weight: 650; }
+.chesscom-import-fields { display: flex; gap: 10px; flex-wrap: wrap; }
+.chesscom-import input, .chesscom-import select { min-height: 44px; border: 2px solid var(--line); border-radius: 10px; background: #fffdf8; padding: 0 12px; color: var(--green); font-size: 13px; }
+.chesscom-import input { flex: 1; min-width: 160px; }
+.chesscom-import input:focus, .chesscom-import select:focus { outline: 2px solid var(--green); outline-offset: 2px; }
+.chesscom-import button { min-height: 44px; padding: 0 18px; border: 2px solid var(--btn-line); border-radius: 10px; background: var(--btn-bg); box-shadow: 0 3px 0 var(--btn-line); font-size: 12px; font-weight: 700; cursor: pointer; }
+.chesscom-import :disabled { opacity: .6; cursor: wait; }
+.chesscom-import-status:not(:empty) { margin-top: 16px; }
+.chesscom-import progress { display: block; width: min(100%, 480px); height: 10px; margin: 12px 0; accent-color: var(--green); }
+.chesscom-import p.chesscom-import-error { color: #a13931; }
+@media (max-width: 600px) { .chesscom-import { padding: 18px; } .chesscom-import input { flex-basis: 100%; } .chesscom-import select, .chesscom-import button { flex: 1; } }

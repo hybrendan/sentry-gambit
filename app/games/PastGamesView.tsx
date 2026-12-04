@@ -7,6 +7,7 @@ import { PIECE_GLYPHS } from "../chess-pieces";
 import { ChessgroundBoard } from "../ChessgroundBoard";
 import { IconSeer } from "../IconSeer";
 import { TopBar } from "../TopBar";
+import { ChessComImport } from "./ChessComImport";
 import { authToken } from "../auth";
 import { gradeLabel, useMoveAnalysis } from "../move-analysis";
 import {
@@ -155,6 +156,7 @@ export function PastGamesView() {
     selectedGame?.id ?? "past-game",
     selectedGame?.history ?? [],
     Boolean(selectedGame?.history.length),
+    "deep",
   );
   const positionExpectedPoints =
     replayPly === 0
@@ -330,6 +332,8 @@ export function PastGamesView() {
           </div>
         </div>
 
+        <ChessComImport onImported={loadGames} />
+
         <div className="archive-browser">
           <aside className="archive-index" aria-label="Past games">
             <div className="archive-tools">
@@ -422,10 +426,10 @@ export function PastGamesView() {
                       {playerName(selectedGame, "w")} <i>vs</i>{" "}
                       {playerName(selectedGame, "b")}
                     </h2>
-                    <p>{formatDate(selectedGame.finishedAt)}</p>
+                    <p>{formatDate(selectedGame.finishedAt)}{selectedGame.sourceUrl && <> · <a href={selectedGame.sourceUrl} target="_blank" rel="noreferrer">View on Chess.com ↗</a></>}</p>
                   </div>
                   <div className="record-room">
-                    <span>ROOM</span>
+                    <span>{selectedGame.sourceUrl ? "SOURCE" : "ROOM"}</span>
                     <strong>{selectedGame.room}</strong>
                   </div>
                 </div>
@@ -454,7 +458,7 @@ export function PastGamesView() {
                   </p>
                 </div>
 
-                <section
+                {!selectedGame.sourceUrl && <section
                   className="record-seer"
                   aria-labelledby="record-seer-title"
                 >
@@ -563,7 +567,7 @@ export function PastGamesView() {
                       </p>
                     )}
                   </div>
-                </section>
+                </section>}
 
                 <section className="record-replay">
                   <div className="record-section-title">
@@ -574,9 +578,9 @@ export function PastGamesView() {
                         : `POSITION ${replayPly} OF ${lastPly}`}
                       {analysis.status === "loading" ||
                       analysis.status === "analyzing"
-                        ? ` · GRADING ${analysis.completed}/${lastPly}`
+                        ? ` · DEEP GRADING ${analysis.completed}/${lastPly}`
                         : analysis.status === "complete"
-                          ? " · GRADED"
+                          ? " · DEEPLY GRADED"
                           : analysis.status === "error"
                             ? " · GRADES UNAVAILABLE"
                             : ""}

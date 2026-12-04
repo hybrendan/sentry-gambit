@@ -92,6 +92,39 @@ server before copying just the main file.
 To run against Firestore locally instead, authenticate with
 `gcloud auth application-default login` and start with `GAME_STORE=firestore`.
 
+## Chess.com imports and deep review
+
+Open **Past games**, enter your Chess.com username, and click **Save & sync daily**.
+The username and schedule are persisted in SQLite locally and Firestore in
+production, for the signed-in account or guest browser. The first sync starts
+immediately; subsequent syncs run daily at **00:00 UTC** and import all completed
+standard games with end times in the preceding 24 hours, without a game-count
+limit. The UI displays the next run in your local time zone.
+
+The server reads public monthly archives from the
+[Chess.com Published Data API](https://www.chess.com/news/view/published-data-api)
+serially, including both months when the 24-hour window crosses a month boundary.
+Variants, custom starting positions, malformed games, and games over 1,000 plies
+are skipped. Chess.com may cache archives, so recently completed games can be
+missing from a sync's 24-hour window until the source data becomes available.
+
+Imports retain original dates, player names, player color, and a link to the
+source game. They appear in the existing archive and do not affect local
+ratings. Importing the same game again avoids duplicates and resumes missing
+grades. The scheduler checks persisted due jobs every minute and at startup,
+claims each run atomically, and stores its outcome. Keep the server running for
+scheduled work (the documented Cloud Run deployment uses an always-on instance
+with a minimum of one instance and CPU throttling disabled). After a restart, overdue schedules run at startup;
+they still use the preceding 24 hours. Grading continues while you browse.
+
+Live analysis uses Stockfish at depth 12 with 32 MB of hash memory. Completed
+games and imports use a separate engine process with 128 MB, targeting depth 20
+with a three-second limit per search. Each move compares two candidate lines
+and, when needed, separately evaluates the played move. The actual depth is
+saved with each grade; the time limit can stop a search before depth 20.
+Completed games replace earlier live grades with deep grades, which are saved
+for subsequent replays. Deep review can take several minutes per game.
+
 ## Deploying (Google Cloud Run)
 
 The app runs as a single container (see `Dockerfile`). Active sockets and clocks
@@ -118,6 +151,7 @@ gcloud run deploy sentry-gambit \
   --project devinfra-remote-dev \
   --region us-west1 \
   --allow-unauthenticated \
+  --min-instances 1 \
   --max-instances 1 \
   --timeout 3600 \
   --memory 2Gi \

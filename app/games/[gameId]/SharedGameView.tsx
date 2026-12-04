@@ -63,6 +63,7 @@ export function SharedGameView({ gameId }: { gameId: string }) {
     game?.id ?? gameId,
     game?.history ?? [],
     Boolean(game?.history.length),
+    "deep",
   );
   const positionExpectedPoints =
     replayPly === 0

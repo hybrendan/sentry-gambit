@@ -33,6 +33,7 @@ jobs:
           image: us-west1-docker.pkg.dev/devinfra-remote-dev/cloud-run-source-deploy/sentry-gambit:${{ github.sha }}
           # single instance: live game state is in memory, persisted to Firestore
           flags: >-
+            --min-instances=1
             --max-instances=1
             --timeout=3600
             --memory=2Gi

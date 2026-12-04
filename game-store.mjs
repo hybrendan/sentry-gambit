@@ -66,6 +66,16 @@ export function openGameStore(databasePath = DEFAULT_DATABASE_PATH) {
       created_at INTEGER NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS chesscom_syncs (
+      owner TEXT PRIMARY KEY,
+      username TEXT NOT NULL,
+      player_key TEXT,
+      user_id TEXT,
+      next_run_at INTEGER NOT NULL,
+      last_run_at INTEGER,
+      last_result TEXT
+    );
+
     CREATE TABLE IF NOT EXISTS sessions (
       token TEXT PRIMARY KEY,
       user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -105,6 +115,10 @@ export function openGameStore(databasePath = DEFAULT_DATABASE_PATH) {
   if (!gameColumns.some((column) => column.name === "white_user_id")) {
     database.exec("ALTER TABLE games ADD COLUMN white_user_id TEXT");
     database.exec("ALTER TABLE games ADD COLUMN black_user_id TEXT");
+  }
+
+  if (!gameColumns.some((column) => column.name === "source_url")) {
+    database.exec("ALTER TABLE games ADD COLUMN source_url TEXT");
   }
 
   const moveColumns = database.prepare("PRAGMA table_info(moves)").all();
@@ -152,7 +166,7 @@ export function openGameStore(databasePath = DEFAULT_DATABASE_PATH) {
     selectGames: database.prepare(`
       SELECT games.id, games.room, games.white_name, games.black_name, games.result,
         games.started_at, games.finished_at, games.final_fen,
-        games.white_time_ms, games.black_time_ms, games.shareable,
+        games.white_time_ms, games.black_time_ms, games.shareable, games.source_url,
         game_players.color AS player_color,
         COUNT(moves.ply) AS ply_count
       FROM games
@@ -165,7 +179,7 @@ export function openGameStore(databasePath = DEFAULT_DATABASE_PATH) {
     selectGamesForUser: database.prepare(`
       SELECT games.id, games.room, games.white_name, games.black_name, games.result,
         games.started_at, games.finished_at, games.final_fen,
-        games.white_time_ms, games.black_time_ms, games.shareable,
+        games.white_time_ms, games.black_time_ms, games.shareable, games.source_url,
         CASE WHEN games.white_user_id = ? THEN 'w' ELSE 'b' END AS player_color,
         COUNT(moves.ply) AS ply_count
       FROM games
@@ -176,7 +190,7 @@ export function openGameStore(databasePath = DEFAULT_DATABASE_PATH) {
     `),
     selectGame: database.prepare(`
       SELECT id, room, white_name, black_name, result, started_at, finished_at,
-        final_fen, white_time_ms, black_time_ms, shareable,
+        final_fen, white_time_ms, black_time_ms, shareable, source_url,
         game_players.color AS player_color
       FROM games
       JOIN game_players ON game_players.game_id = games.id
@@ -184,7 +198,7 @@ export function openGameStore(databasePath = DEFAULT_DATABASE_PATH) {
     `),
     selectGameForUser: database.prepare(`
       SELECT id, room, white_name, black_name, result, started_at, finished_at,
-        final_fen, white_time_ms, black_time_ms, shareable,
+        final_fen, white_time_ms, black_time_ms, shareable, source_url,
         CASE WHEN white_user_id = ? THEN 'w' ELSE 'b' END AS player_color
       FROM games
       WHERE id = ? AND status = 'completed'
@@ -192,7 +206,7 @@ export function openGameStore(databasePath = DEFAULT_DATABASE_PATH) {
     `),
     selectSharedGame: database.prepare(`
       SELECT id, room, white_name, black_name, result, started_at, finished_at,
-        final_fen, white_time_ms, black_time_ms, shareable
+        final_fen, white_time_ms, black_time_ms, shareable, source_url
       FROM games
       WHERE id = ? AND status = 'completed' AND shareable = 1
     `),
@@ -246,6 +260,12 @@ export function openGameStore(databasePath = DEFAULT_DATABASE_PATH) {
     `),
   };
 
+  function mapSync(row) {
+    return row ? { owner: row.owner, username: row.username, playerKey: row.player_key,
+      userId: row.user_id, nextRunAt: row.next_run_at, lastRunAt: row.last_run_at,
+      lastResult: row.last_result ? JSON.parse(row.last_result) : null } : null;
+  }
+
   function mapUser(row) {
     if (!row) return null;
     return {
@@ -285,11 +305,58 @@ export function openGameStore(databasePath = DEFAULT_DATABASE_PATH) {
       clock: { w: row.white_time_ms, b: row.black_time_ms },
       plyCount: Number(row.ply_count ?? 0),
       shareable: Boolean(row.shareable),
+      ...(row.source_url ? { sourceUrl: row.source_url } : {}),
       playerColor: row.player_color ?? null,
     };
   }
 
   return {
+    getChessComSync(owner) {
+      return mapSync(database.prepare("SELECT * FROM chesscom_syncs WHERE owner = ?").get(owner));
+    },
+    saveChessComSync(sync) {
+      database.prepare(`INSERT INTO chesscom_syncs (owner, username, player_key, user_id, next_run_at, last_run_at)
+        VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(owner) DO UPDATE SET username = excluded.username,
+        player_key = excluded.player_key, user_id = excluded.user_id, next_run_at = excluded.next_run_at,
+        last_run_at = excluded.last_run_at, last_result = NULL`).run(sync.owner, sync.username,
+          sync.playerKey, sync.userId, sync.nextRunAt, sync.lastRunAt);
+    },
+    listDueChessComSyncs(now) {
+      return database.prepare("SELECT * FROM chesscom_syncs WHERE next_run_at <= ? ORDER BY next_run_at LIMIT 10").all(now).map(mapSync);
+    },
+    claimChessComSync(owner, now, nextRunAt) {
+      return database.prepare("UPDATE chesscom_syncs SET next_run_at = ?, last_run_at = ?, last_result = NULL WHERE owner = ? AND next_run_at <= ?")
+        .run(nextRunAt, now, owner, now).changes > 0;
+    },
+    completeChessComSync(owner, result) {
+      database.prepare("UPDATE chesscom_syncs SET last_result = ? WHERE owner = ?").run(JSON.stringify(result), owner);
+    },
+    importGame(game, playerKey, userId) {
+      database.exec("BEGIN IMMEDIATE");
+      try {
+        if (database.prepare("SELECT id FROM games WHERE id = ?").get(game.id)) {
+          database.exec("COMMIT");
+          return false;
+        }
+        database.prepare(`
+          INSERT INTO games (id, room, white_name, black_name, result, status,
+            started_at, updated_at, finished_at, final_fen, white_time_ms, black_time_ms,
+            initial_time_ms, shareable, source_url, white_user_id, black_user_id)
+          VALUES (?, ?, ?, ?, ?, 'completed', ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
+        `).run(game.id, game.room, game.players.w, game.players.b, game.result,
+          game.startedAt, Date.now(), game.finishedAt, game.finalFen, game.clock.w, game.clock.b,
+          game.initialTimeMs, game.sourceUrl, game.playerColor === "w" ? userId : null,
+          game.playerColor === "b" ? userId : null);
+        if (playerKey) statements.addPlayer.run(game.id, playerKey, game.playerColor);
+        game.history.forEach((move, index) => statements.insertMove.run(game.id, index + 1,
+          move.color, move.san, move.from, move.to, move.promotion ?? null, move.fenAfter, move.playedAt));
+        database.exec("COMMIT");
+        return true;
+      } catch (error) {
+        database.exec("ROLLBACK");
+        throw error;
+      }
+    },
     createGame(game) {
       const now = Date.now();
       statements.insertGame.run(

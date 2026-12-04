@@ -29,6 +29,8 @@ export type MoveAnalysisEvidence = {
 };
 
 export type ClassifiedMove = {
+  mode?: "live" | "deep";
+  depth?: number;
   grade: MoveGrade;
   expectedPointsLoss: number | null;
   positionExpectedPoints: number | null;
@@ -42,6 +44,7 @@ type AnalysisState = {
 };
 
 type AnalysisCache = {
+  mode: "live" | "deep";
   gameId: string;
   history: ReviewMove[];
   moves: Array<ClassifiedMove | null>;
@@ -93,6 +96,7 @@ export function useMoveAnalysis(
   gameId: string,
   history: AnalyzableMove[],
   enabled: boolean,
+  mode: "live" | "deep" = "live",
 ): AnalysisState {
   const [analysis, setAnalysis] = useState<AnalysisState>({
     moves: [],
@@ -113,7 +117,7 @@ export function useMoveAnalysis(
         return;
       }
 
-      const cached = cacheRef.current;
+      const cached = cacheRef.current?.mode === mode ? cacheRef.current : null;
       let startIndex = 0;
       if (cached?.gameId === gameId) {
         const comparableMoves = Math.min(cached.history.length, moves.length);
@@ -133,6 +137,7 @@ export function useMoveAnalysis(
 
       cacheRef.current = {
         gameId,
+        mode,
         history: moves.slice(0, startIndex),
         moves: results.slice(0, startIndex),
       };
@@ -145,14 +150,14 @@ export function useMoveAnalysis(
 
       for (let index = startIndex; index < moves.length; index += 1) {
         const stored = moves[index].analysis;
-        if (stored) {
+        if (stored && (mode !== "deep" || stored.mode === "deep")) {
           results[index] = stored;
         } else {
           const response = await fetch("/api/move-analysis", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             signal: controller.signal,
-            body: JSON.stringify({ gameId, ply: index + 1, history: wireHistory }),
+            body: JSON.stringify({ gameId, ply: index + 1, history: wireHistory, mode }),
           });
           const data = (await response.json().catch(() => ({}))) as {
             analysis?: ClassifiedMove;
@@ -163,6 +168,7 @@ export function useMoveAnalysis(
         }
         cacheRef.current = {
           gameId,
+          mode,
           history: moves.slice(0, index + 1),
           moves: results.slice(0, index + 1),
         };
@@ -178,7 +184,7 @@ export function useMoveAnalysis(
       }
     });
     return () => controller.abort();
-  }, [enabled, gameId, historyKey]);
+  }, [enabled, gameId, historyKey, mode]);
 
   return analysis;
 }
